@@ -1,0 +1,148 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isTeacher() {
+      return isSignedIn() && userData().role == 'teacher';
+    }
+
+    function isStudent() {
+      return isSignedIn() && userData().role == 'student';
+    }
+
+    // Quiz sessions need exactly 5 questions; punch-in sessions must not have any.
+    function validQuestions(data) {
+      return (data.mode == 'quiz' && data.questions is list && data.questions.size() == 5)
+        || (data.mode == 'punch_in' && !('questions' in data));
+    }
+
+    // Approximate cosine (no trig functions in the rules language).
+    function cosApprox(latDeg) {
+      let x = latDeg * 3.14159265 / 180;
+      let x2 = x * x;
+      return 1 - x2 / 2 + x2 * x2 / 24 - x2 * x2 * x2 / 720;
+    }
+
+    // Flat-earth distance in meters, accurate for classroom distances.
+    function distanceMeters(lat1, lon1, lat2, lon2) {
+      let dy = (lat2 - lat1) * 111195;
+      let dx = (lon2 - lon1) * 111195 * cosApprox((lat1 + lat2) / 2);
+      return math.sqrt(dx * dx + dy * dy);
+    }
+
+    // The mode-specific part of a record: punch-in has no score, quiz has an integer score from 0 to 5.
+    function validModeFields(mode, r) {
+      return (mode == 'punch_in' && r.quizSubmitted == false && !('quizScore' in r))
+        || (mode == 'quiz' && r.quizSubmitted == true && r.quizScore is int
+            && r.quizScore >= 0 && r.quizScore <= 5);
+    }
+
+    // The server-side attendance check: session open, student enrolled, name real, distance honest, status matches radius.
+    // Reads per request: users document (1), session (2), enrollment (3). Repeated get() calls on the same
+    // document count once, so the total stays at 3, well under the limit of 10.
+    function validRecord(recordId) {
+      let r = request.resource.data;
+      let uid = request.auth.uid;
+      let sessionPath = /databases/$(database)/documents/attendance_sessions/$(r.sessionID);
+      return isStudent()
+        && r.studentID == uid
+        && recordId == r.sessionID + '_' + uid
+        && r.studentName == userData().name
+        && r.timestamp == request.time
+        && exists(sessionPath)
+        && get(sessionPath).data.status == 'active'
+        && get(sessionPath).data.classID == r.classID
+        && request.time < get(sessionPath).data.expiryTime
+        && exists(/databases/$(database)/documents/enrollments/$(r.classID + '_' + uid))
+        && r.latitude is number && r.longitude is number && r.distance is number
+        && validDistance(r, get(sessionPath).data)
+        && validModeFields(get(sessionPath).data.mode, r);
+    }
+
+    // The stored distance must match the rules' own calculation, and the status must follow the radius.
+    function validDistance(r, s) {
+      let d = distanceMeters(r.latitude, r.longitude, s.latitude, s.longitude);
+      return math.abs(r.distance - d) <= 5 + 0.01 * d
+        && ((r.status == 'present' && d <= s.radius) || r.status == 'rejected')
+        && r.locationVerified == (r.status == 'present');
+    }
+
+    // Users: each person can read, create and edit only their own profile; the role can never change.
+    match /users/{id} {
+      allow read: if isSignedIn() && id == request.auth.uid;
+      allow create: if isSignedIn() && id == request.auth.uid
+        && request.resource.data.role in ['teacher', 'student'];
+      allow update: if isSignedIn() && id == request.auth.uid
+        && request.resource.data.role == resource.data.role;
+      allow delete: if false;
+    }
+
+    // Classes: any signed-in user can read; only a teacher can create a class for themselves; no edits.
+    match /classes/{id} {
+      allow read: if isSignedIn();
+      allow create: if isTeacher() && request.resource.data.teacherID == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Enrollments: a student creates only their own (id = classID_uid) for a class that exists; no edits.
+    // studentName and studentNumber must match the student's users document, so they cannot be faked.
+    // Reads per request: users document (1) and class (2), well under the limit of 10.
+    // "resource == null" lets the app check whether the document exists before writing.
+    match /enrollments/{id} {
+      allow read: if isTeacher()
+        || (isSignedIn() && (resource == null || resource.data.studentID == request.auth.uid));
+      allow create: if isStudent()
+        && request.resource.data.studentID == request.auth.uid
+        && request.resource.data.studentName == userData().name
+        && request.resource.data.studentNumber == userData().studentID
+        && id == request.resource.data.classID + '_' + request.auth.uid
+        && exists(/databases/$(database)/documents/classes/$(request.resource.data.classID));
+      allow update, delete: if false;
+    }
+
+    // Sessions: signed-in users can read. A teacher creates one only for their own class, with a valid radius,
+    // a start time close to the server time and expiry exactly 2 minutes later.
+    match /attendance_sessions/{id} {
+      allow read: if isSignedIn();
+      allow create: if isTeacher()
+        && request.resource.data.teacherID == request.auth.uid
+        && get(/databases/$(database)/documents/classes/$(request.resource.data.classID)).data.teacherID == request.auth.uid
+        && request.resource.data.status == 'active'
+        && request.resource.data.mode in ['punch_in', 'quiz']
+        && request.resource.data.radius is number
+        && request.resource.data.radius >= 10
+        && request.resource.data.radius <= 200
+        && request.resource.data.latitude is number
+        && request.resource.data.longitude is number
+        && request.resource.data.startTime is timestamp
+        && request.resource.data.startTime > request.time - duration.value(60, 's')
+        && request.resource.data.startTime < request.time + duration.value(60, 's')
+        && request.resource.data.expiryTime == request.resource.data.startTime + duration.value(2, 'm')
+        && validQuestions(request.resource.data);
+      allow update: if isTeacher()
+        && resource.data.teacherID == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status == 'closed';
+      allow delete: if false;
+    }
+
+    // Records: a teacher reads all; a student reads only their own (or a missing one, to check existence).
+    // Create and update share validRecord(); only a rejected record can be overwritten.
+    match /attendance_records/{id} {
+      allow read: if isTeacher()
+        || (isSignedIn() && (resource == null || resource.data.studentID == request.auth.uid));
+      allow create: if validRecord(id);
+      allow update: if resource.data.status == 'rejected' && validRecord(id);
+      allow delete: if false;
+    }
+  }
+}
