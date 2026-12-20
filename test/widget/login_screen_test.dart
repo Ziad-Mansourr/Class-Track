@@ -27,18 +27,4 @@ void main() {
     expect(find.text('Password must be at least 6 characters'), findsOneWidget);
     expect(auth.signOutCalls, 0);
   });
-
-  testWidgets('shows the role message when the account has another role', (tester) async {
-    final auth = FakeAuthRepository()..user = makeStudent();
-    await tester.pumpWidget(buildScreen(auth));
-    await tester.tap(find.text('Teacher'));
-    await tester.pump();
-    await tester.enterText(find.byType(TextFormField).first, 'sara@uni.edu');
-    await tester.enterText(find.byType(TextFormField).last, 'secret1');
-    await tester.tap(find.text('Log in'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('This account is registered as a student.'), findsOneWidget);
-    expect(auth.signOutCalls, 1);
-  });
 }

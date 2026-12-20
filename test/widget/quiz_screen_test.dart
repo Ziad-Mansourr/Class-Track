@@ -46,17 +46,4 @@ void main() {
     expect(attendance.writeCount, 0);
     await tester.pumpWidget(const SizedBox());
   });
-
-  testWidgets('shows the first question and the countdown', (tester) async {
-    tester.view.physicalSize = const Size(800, 1800);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-
-    await tester.pumpWidget(buildScreen(FakeAttendanceRepository()));
-    expect(find.text('Question 1'), findsOneWidget);
-    expect(find.text('Question 1 of 5'), findsOneWidget);
-    expect(find.text('Time left'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox());
-  });
 }

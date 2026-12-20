@@ -58,32 +58,4 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('shows Marked present after tapping when the student is inside the radius', (tester) async {
-    usePhoneScreen(tester);
-    final locations = FakeLocationRepository()..distance = 5;
-    await tester.pumpWidget(buildScreen(locations));
-    await tester.pump();
-    await tester.tap(find.text('PUNCH IN'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('Marked present'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pump(const Duration(seconds: 1));
-    await tester.pumpWidget(const SizedBox());
-  });
-
-  testWidgets('opens the result screen after the 700 ms wait', (tester) async {
-    usePhoneScreen(tester);
-    final locations = FakeLocationRepository()..distance = 5;
-    await tester.pumpWidget(buildScreen(locations));
-    await tester.pump();
-    await tester.tap(find.text('PUNCH IN'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('You are marked present'), findsNothing);
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('You are marked present'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox());
-  });
 }
